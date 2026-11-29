@@ -1,390 +1,686 @@
-document.addEventListener('DOMContentLoaded', () => {
+'use strict';
 
-    // ===== CONFIG =====
-    // TMDB_API_TOKEN e API_BASE_URL vêm do config.js (carregado antes deste arquivo)
-    const TMDB_BASE_URL = 'https://api.themoviedb.org/3';
-    const API_URL = (typeof API_BASE_URL !== 'undefined' && API_BASE_URL) ? API_BASE_URL : 'http://localhost:8000';
-    const STORAGE_KEY = 'cinelytics:v1';
-    const TIERS = ['S', 'A', 'B', 'C', 'D'];
-    const REC_PLACEHOLDER = 'As recomendações personalizadas aparecem aqui depois da análise.';
+// ============================================================
+// CINELYTICS - FRONT-END
+// Um único arquivo, dividido em seções (procure pelos títulos):
+//   CONFIGURAÇÕES        URL do back-end e constantes
+//   ELEMENTOS DA PÁGINA  IDs do index.html
+//   ESTADO               dados compartilhados
+//   ARMAZENAMENTO LOCAL  localStorage
+//   AVISO RÁPIDO         toast
+//   API                  requisições ao back-end
+//   NAVEGAÇÃO            home <-> app
+//   BUSCA DE FILMES      barra de busca
+//   TIER LIST            adicionar, mover e remover filmes
+//   ARRASTAR             arrastar filmes entre tiers
+//   APAGAR A LISTA       confirmação
+//   ANÁLISE              estilo, resumo e recomendações
+//   COMPARTILHAR         copiar a lista
+//   INICIALIZAÇÃO        liga tudo
+// O script é carregado com "defer": roda depois da página pronta.
+// ============================================================
 
-    // ===== ELEMENTOS =====
-    const homePage = document.getElementById('home-page');
-    const appPage = document.getElementById('app-page');
-    const navBack = document.getElementById('nav-back');
-    const navLogo = document.getElementById('nav-logo');
-    const startButtons = document.querySelectorAll('.btn-start');
-    const searchInput = document.getElementById('search-input');
-    const searchResults = document.getElementById('search-results');
-    const recList = document.getElementById('rec-list');
-    const btnShare = document.getElementById('btn-share');
-    const btnAnalyze = document.getElementById('btn-analyze');
-    const analysisEmpty = document.getElementById('analysis-empty');
-    const analysisResult = document.getElementById('analysis-result');
-    const analysisArchetype = document.getElementById('analysis-archetype');
-    const analysisSummary = document.getElementById('analysis-summary');
-    const analysisAxes = document.getElementById('analysis-axes');
-    const analysisStaleNote = document.getElementById('analysis-stale');
 
-    // ===== ESTADO =====
-    let userMovies = loadMovies();  // [{ id, title, year, genres, tier }]
-    let analysis = null;            // resposta do back-end: { archetype, summary, axes, recommendations }
-    let analysisStale = false;      // true quando a Tier List mudou depois da análise
-    let analyzing = false;
-    let listVersion = 0;            // sobe a cada mudança na Tier List
-    let searchRequestId = 0;        // ignora respostas de buscas antigas
-    let debounceTimer;
-    let toastTimer;
+// ============================================================
+// CONFIGURAÇÕES
+// Único lugar para ajustar a URL do back-end e as constantes do app.
+// Não há segredos aqui: o token do TMDB e a chave da Gemini ficam
+// só no back-end.
+// ============================================================
 
-    function loadMovies() {
-        try {
-            const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
-            if (!Array.isArray(saved)) return [];
-            return saved
-                .filter(m => m && m.id && m.title && TIERS.includes(m.tier))
-                .map(m => ({
-                    id: m.id,
-                    title: m.title,
-                    year: m.year || '',
-                    genres: Array.isArray(m.genres) ? m.genres : [],
-                    tier: m.tier
-                }));
-        } catch {
-            return [];
-        }
+// URL do back-end. Troque pelo endereço público quando publicar o site.
+const API_URL = 'http://localhost:8000';
+
+// Tier List
+const TIERS = ['S', 'A', 'B', 'C', 'D'];
+const STORAGE_KEY = 'cinelytics:v1';
+
+// Busca
+const SEARCH_DEBOUNCE_MS = 400;
+const SEARCH_MIN_CHARS = 2;
+const SEARCH_MAX_RESULTS = 6;
+
+// Arrastar filmes (px): abaixo disso o gesto é só um toque, não um arrasto
+const DRAG_THRESHOLD = 6;
+
+// Textos
+const REC_PLACEHOLDER = 'As recomendações personalizadas aparecem aqui depois da análise.';
+
+
+// ============================================================
+// ELEMENTOS DA PÁGINA
+// Todos os IDs do index.html em um só lugar. Se um ID estiver
+// errado ou faltando, o erro aparece aqui com o nome do elemento.
+// ============================================================
+function byId(id) {
+    const node = document.getElementById(id);
+    if (!node) throw new Error(`Elemento #${id} não encontrado no index.html`);
+    return node;
+}
+
+const el = {
+    // navegação
+    homePage: byId('home-page'),
+    appPage: byId('app-page'),
+    navBack: byId('nav-back'),
+    navLogo: byId('nav-logo'),
+    startButtons: document.querySelectorAll('.btn-start'),
+
+    // busca
+    searchInput: byId('search-input'),
+    searchResults: byId('search-results'),
+
+    // lista
+    btnShare: byId('btn-share'),
+    btnClear: byId('btn-clear'),
+
+    // análise e recomendações
+    btnAnalyze: byId('btn-analyze'),
+    analysisEmpty: byId('analysis-empty'),
+    analysisResult: byId('analysis-result'),
+    analysisStyle: byId('analysis-style'),
+    analysisSummary: byId('analysis-summary'),
+    analysisStale: byId('analysis-stale'),
+    recList: byId('rec-list'),
+
+    // confirmação de apagar a lista
+    confirmDialog: byId('confirm-dialog'),
+    confirmText: byId('confirm-text'),
+    confirmCancel: byId('confirm-cancel'),
+    confirmOk: byId('confirm-ok'),
+};
+
+// Contêiner de uma tier: tier-S, tier-A, ...
+const tierContainer = (tier) => byId(`tier-${tier}`);
+
+
+// ============================================================
+// ESTADO COMPARTILHADO
+// Um único objeto que o código inteiro lê e altera.
+// ============================================================
+const state = {
+    movies: [],            // [{ id, title, year, genres, tier }]
+    analysis: null,        // resposta do back-end: { style, summary, recommendations }
+    analysisStale: false,  // true quando a Tier List mudou depois da análise
+    analyzing: false,      // true enquanto espera o back-end
+    listVersion: 0,        // sobe a cada mudança na Tier List
+};
+
+
+// ============================================================
+// ARMAZENAMENTO LOCAL (localStorage)
+// Guarda a Tier List no navegador para sobreviver ao recarregar.
+// ============================================================
+
+function loadMovies() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
+        if (!Array.isArray(saved)) return [];
+        return saved
+            .filter(m => m && m.id && m.title && TIERS.includes(m.tier))
+            .map(m => ({
+                id: m.id,
+                title: m.title,
+                year: m.year || '',
+                genres: Array.isArray(m.genres) ? m.genres : [],
+                tier: m.tier
+            }));
+    } catch {
+        return [];
     }
+}
 
-    function saveMovies() {
-        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(userMovies)); } catch { /* storage indisponível */ }
+function saveMovies(movies) {
+    try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(movies));
+    } catch {
+        /* armazenamento indisponível: o app segue funcionando sem salvar */
     }
+}
 
-    // ===== NAVEGAÇÃO (home <-> app) =====
-    function setView(view) {
-        const isApp = view === 'app';
-        homePage.classList.toggle('hidden', isApp);
-        appPage.classList.toggle('hidden', !isApp);
-        navBack.classList.toggle('hidden', !isApp);
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+
+// ============================================================
+// AVISO RÁPIDO (toast)
+// ============================================================
+let toastTimer;
+
+function showToast(message, duration = 2200) {
+    let toast = document.getElementById('toast');
+    if (!toast) {
+        toast = document.createElement('div');
+        toast.id = 'toast';
+        toast.className = 'toast';
+        toast.setAttribute('role', 'status');
+        document.body.appendChild(toast);
     }
-    startButtons.forEach(btn => btn.addEventListener('click', () => setView('app')));
-    navLogo.addEventListener('click', () => setView('home'));
-    navBack.addEventListener('click', () => setView('home'));
+    toast.textContent = message;
+    toast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast.classList.remove('show'), duration);
+}
 
-    // ===== TMDB (busca de filmes) =====
-    async function fetchFromTMDB(endpoint, params = '') {
-        if (typeof TMDB_API_TOKEN === 'undefined' || !TMDB_API_TOKEN) {
-            console.error('Token do TMDB ausente. Verifique se o config.js existe e é carregado antes do app.js.');
-            return null;
-        }
-        try {
-            const res = await fetch(`${TMDB_BASE_URL}${endpoint}?${params}`, {
-                headers: { accept: 'application/json', Authorization: `Bearer ${TMDB_API_TOKEN}` }
-            });
-            if (!res.ok) throw new Error(`TMDB respondeu ${res.status}`);
-            return await res.json();
-        } catch (err) {
-            console.error(err);
-            return null;
-        }
+
+// ============================================================
+// API (back-end Python)
+// Único lugar que faz requisições. O site NÃO fala com o TMDB nem
+// com a Gemini: pede tudo ao back-end, que guarda as chaves.
+// ============================================================
+
+// Lê a mensagem de erro que o back-end mandou (campo "detail")
+async function readError(res) {
+    try {
+        const body = await res.json();
+        if (typeof body.detail === 'string') return body.detail;
+    } catch {
+        /* resposta sem corpo JSON */
     }
+    if (res.status === 422) return 'O back-end recusou os dados enviados (422). Veja o terminal do uvicorn.';
+    return `Back-end respondeu ${res.status}`;
+}
 
-    searchInput.addEventListener('input', (e) => {
-        clearTimeout(debounceTimer);
-        const query = e.target.value.trim();
-        const requestId = ++searchRequestId; // invalida buscas anteriores
 
-        if (query.length < 2) {
-            searchResults.classList.add('hidden');
-            return;
-        }
+// ============================================================
+// BUSCA DE FILMES  ->  GET /api/search
+// ============================================================
+async function searchMovies(query) {
+    const res = await fetch(`${API_URL}/api/search?q=${encodeURIComponent(query)}`);
+    if (!res.ok) throw new Error(await readError(res));
+    const data = await res.json();
+    return Array.isArray(data.results) ? data.results : [];
+}
 
-        debounceTimer = setTimeout(async () => {
-            showSearchMessage('Buscando...');
-            const data = await fetchFromTMDB('/search/movie', `query=${encodeURIComponent(query)}&language=pt-BR`);
-            if (requestId !== searchRequestId) return; // chegou atrasada, descarta
-            if (!data) return showSearchMessage('Não foi possível buscar agora. Tente de novo.');
-            renderSearchResults(data.results || []);
-        }, 400);
+
+// ============================================================
+// ANÁLISE DA TIER LIST  ->  POST /api/analyze
+// ============================================================
+async function analyzeList(movies) {
+    const res = await fetch(`${API_URL}/api/analyze`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            movies: movies.map(({ id, title, year, genres, tier }) => ({ id, title, year, genres, tier }))
+        })
     });
+    if (!res.ok) throw new Error(await readError(res));
 
-    searchInput.addEventListener('focus', () => {
-        if (searchResults.children.length > 0 && searchInput.value.trim().length >= 2) {
-            searchResults.classList.remove('hidden');
-        }
-    });
+    const data = await res.json();
+    if (!data || typeof data !== 'object') throw new Error('Resposta inválida do back-end.');
+    return data;
+}
 
-    function showSearchMessage(text) {
-        searchResults.innerHTML = '';
+
+// ============================================================
+// NAVEGAÇÃO (home <-> app)
+// ============================================================
+
+function setView(view) {
+    const isApp = view === 'app';
+    el.homePage.classList.toggle('hidden', isApp);
+    el.appPage.classList.toggle('hidden', !isApp);
+    el.navBack.classList.toggle('hidden', !isApp);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function initNavigation() {
+    el.startButtons.forEach(btn => btn.addEventListener('click', () => setView('app')));
+    el.navLogo.addEventListener('click', () => setView('home'));
+    el.navBack.addEventListener('click', () => setView('home'));
+}
+
+
+// ============================================================
+// BUSCA DE FILMES
+// Barra de busca, menu de resultados e adição à lista.
+// ============================================================
+
+let debounceTimer;
+let searchRequestId = 0; // identifica a busca mais recente: respostas antigas são descartadas
+
+
+// ============================================================
+// MENU DE RESULTADOS
+// ============================================================
+function showSearchMessage(text) {
+    el.searchResults.innerHTML = '';
+    const div = document.createElement('div');
+    div.className = 'search-item search-message';
+    div.textContent = text;
+    el.searchResults.appendChild(div);
+    el.searchResults.classList.remove('hidden');
+}
+
+function renderSearchResults(movies) {
+    if (movies.length === 0) return showSearchMessage('Nenhum filme encontrado.');
+    el.searchResults.innerHTML = '';
+    movies.slice(0, SEARCH_MAX_RESULTS).forEach(movie => {
+        const year = movie.release_date ? ` (${movie.release_date.slice(0, 4)})` : '';
         const div = document.createElement('div');
-        div.className = 'search-item search-message';
-        div.textContent = text;
-        searchResults.appendChild(div);
-        searchResults.classList.remove('hidden');
+        div.className = 'search-item';
+        div.textContent = `${movie.title}${year}`;
+        div.addEventListener('click', () => pickMovie(movie));
+        el.searchResults.appendChild(div);
+    });
+    el.searchResults.classList.remove('hidden');
+}
+
+function pickMovie(movie) {
+    el.searchInput.value = '';
+    el.searchResults.classList.add('hidden');
+    searchRequestId++; // cancela buscas pendentes
+    if (!addMovie(movie)) showToast('Esse filme já está na sua lista.');
+}
+
+
+// ============================================================
+// DIGITAÇÃO
+// ============================================================
+function onInput(e) {
+    clearTimeout(debounceTimer);
+    const query = e.target.value.trim();
+    const requestId = ++searchRequestId; // invalida buscas anteriores
+
+    if (query.length < SEARCH_MIN_CHARS) {
+        el.searchResults.classList.add('hidden');
+        return;
     }
 
-    function renderSearchResults(movies) {
-        if (movies.length === 0) return showSearchMessage('Nenhum filme encontrado.');
-        searchResults.innerHTML = '';
-        movies.slice(0, 6).forEach(movie => {
-            const year = movie.release_date ? ` (${movie.release_date.slice(0, 4)})` : '';
-            const div = document.createElement('div');
-            div.className = 'search-item';
-            div.textContent = `${movie.title}${year}`;
-            div.addEventListener('click', () => addMovie(movie));
-            searchResults.appendChild(div);
-        });
-        searchResults.classList.remove('hidden');
-    }
-
-    // O resultado da busca já traz título, ano e gêneros: não precisa de segunda requisição
-    function addMovie(movie) {
-        searchInput.value = '';
-        searchResults.classList.add('hidden');
-        searchRequestId++; // cancela buscas pendentes
-
-        if (userMovies.some(m => m.id === movie.id)) {
-            return showToast('Esse filme já está na sua lista.');
-        }
-
-        userMovies.push({
-            id: movie.id,
-            title: movie.title,
-            year: movie.release_date ? movie.release_date.slice(0, 4) : '',
-            genres: movie.genre_ids || [],
-            tier: 'S'
-        });
-        onTierListChanged();
-    }
-
-    // ===== TIER LIST =====
-    const nextTier = (tier) => TIERS[(TIERS.indexOf(tier) + 1) % TIERS.length];
-
-    function onTierListChanged() {
-        listVersion++;
-        saveMovies();
-        renderTierList();
-
-        if (userMovies.length === 0) {
-            analysis = null;
-            analysisStale = false;
-            showRecMessage(REC_PLACEHOLDER);
-        } else if (analysis) {
-            analysisStale = true;
-        }
-        updateAnalysisUI();
-    }
-
-    function renderTierList() {
-        TIERS.forEach(tier => {
-            const container = document.getElementById(`tier-${tier}`);
-            container.innerHTML = '';
-            userMovies
-                .filter(m => m.tier === tier)
-                .forEach(movie => container.appendChild(createMovieTag(movie)));
-        });
-    }
-
-    function createMovieTag(movie) {
-        const tag = document.createElement('div');
-        tag.className = 'movie-tag';
-        const yearText = movie.year ? ` (${movie.year})` : '';
-
-        const titleBtn = document.createElement('button');
-        titleBtn.type = 'button';
-        titleBtn.className = 'movie-tag-title';
-        titleBtn.textContent = movie.title;
-        titleBtn.title = `${movie.title}${yearText} — Tier ${movie.tier}. Clique para mover para ${nextTier(movie.tier)}`;
-        titleBtn.addEventListener('click', () => {
-            movie.tier = nextTier(movie.tier); // S -> A -> B -> C -> D -> S (nunca apaga)
-            onTierListChanged();
-        });
-
-        const removeBtn = document.createElement('button');
-        removeBtn.type = 'button';
-        removeBtn.className = 'movie-tag-remove';
-        removeBtn.textContent = '×';
-        removeBtn.title = 'Remover da lista';
-        removeBtn.setAttribute('aria-label', `Remover ${movie.title}`);
-        removeBtn.addEventListener('click', () => {
-            userMovies = userMovies.filter(m => m.id !== movie.id);
-            onTierListChanged();
-        });
-
-        tag.append(titleBtn, removeBtn);
-        return tag;
-    }
-
-    // ===== ANÁLISE (back-end Python) =====
-    function updateAnalysisUI() {
-        analysisEmpty.classList.toggle('hidden', Boolean(analysis));
-        analysisResult.classList.toggle('hidden', !analysis);
-        analysisStaleNote.classList.toggle('hidden', !(analysis && analysisStale));
-        btnAnalyze.disabled = analyzing || userMovies.length === 0;
-        btnAnalyze.textContent = analyzing ? 'Analisando...' : 'Analisar meu gosto';
-    }
-
-    async function analyze() {
-        if (analyzing || userMovies.length === 0) return;
-        analyzing = true;
-        updateAnalysisUI();
-        const versionAtStart = listVersion;
-
+    debounceTimer = setTimeout(async () => {
+        showSearchMessage('Buscando...');
         try {
-            const res = await fetch(`${API_URL}/api/analyze`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    movies: userMovies.map(({ id, title, year, genres, tier }) => ({ id, title, year, genres, tier }))
-                })
-            });
-            if (!res.ok) {
-                let detail = '';
-                try {
-                    const body = await res.json();
-                    if (typeof body.detail === 'string') detail = body.detail;
-                } catch { /* resposta sem corpo JSON */ }
-                throw new Error(detail || `Back-end respondeu ${res.status}`);
-            }
-
-            const data = await res.json();
-            if (!data || typeof data !== 'object') throw new Error('Resposta inválida do back-end.');
-            if (userMovies.length === 0) return; // a lista foi esvaziada enquanto analisava
-
-            analysis = data;
-            analysisStale = versionAtStart !== listVersion; // mudou durante a espera?
-            analyzing = false;
-            updateAnalysisUI();   // mostra o painel antes de desenhar (as barras animam)
-            renderAnalysis();
+            const results = await searchMovies(query);
+            if (requestId !== searchRequestId) return; // chegou atrasada, descarta
+            renderSearchResults(results);
         } catch (err) {
             console.error(err);
-            const offline = err instanceof TypeError; // fetch falhou: servidor desligado
-            showToast(offline ? 'Não foi possível falar com o back-end. Ele está rodando?' : (err.message || 'Não foi possível analisar agora.'), 4500);
-        } finally {
-            analyzing = false;
-            updateAnalysisUI();
+            if (requestId !== searchRequestId) return;
+            showSearchMessage('Não foi possível buscar agora. Tente de novo.');
         }
-    }
+    }, SEARCH_DEBOUNCE_MS);
+}
 
-    // Os eixos vêm da IA: quantidade e nomes variam a cada análise
-    function renderAnalysis() {
-        analysisArchetype.textContent = analysis.archetype || '';
-        analysisSummary.textContent = analysis.summary || '';
+function initSearch() {
+    el.searchInput.addEventListener('input', onInput);
 
-        analysisAxes.innerHTML = '';
-        const axes = Array.isArray(analysis.axes) ? analysis.axes : [];
-        axes.forEach(axis => {
-            const pct = Math.min(100, Math.max(0, Math.round(Number(axis.value) || 0)));
-
-            const row = document.createElement('div');
-            row.className = 'stat-bar';
-
-            const name = document.createElement('span');
-            name.textContent = axis.name || '';
-
-            const bar = document.createElement('div');
-            bar.className = 'bar';
-            const fill = document.createElement('div');
-            fill.className = 'fill';
-            fill.style.width = '0%';
-            bar.appendChild(fill);
-
-            const percentage = document.createElement('span');
-            percentage.className = 'percentage';
-            percentage.textContent = `${pct}%`;
-
-            row.append(name, bar, percentage);
-            analysisAxes.appendChild(row);
-
-            void fill.offsetWidth; // força o navegador a registrar o 0% antes de animar
-            fill.style.width = `${pct}%`;
-        });
-
-        renderRecommendations(Array.isArray(analysis.recommendations) ? analysis.recommendations : []);
-    }
-
-    // ===== RECOMENDAÇÕES (vêm da análise) =====
-    function showRecMessage(text) {
-        recList.innerHTML = '';
-        const p = document.createElement('p');
-        p.className = 'empty-msg';
-        p.textContent = text;
-        recList.appendChild(p);
-    }
-
-    function renderRecommendations(items) {
-        if (items.length === 0) return showRecMessage('Nenhuma recomendação retornada.');
-        recList.innerHTML = '';
-
-        items.forEach(rec => {
-            const item = document.createElement('div');
-            item.className = 'rec-item';
-
-            const info = document.createElement('div');
-            const title = document.createElement('div');
-            title.className = 'rec-title';
-            title.textContent = rec.title || '';
-            const meta = document.createElement('div');
-            meta.className = 'rec-meta';
-            meta.textContent = rec.reason || '';
-            info.append(title, meta);
-            item.appendChild(info);
-
-            if (rec.year) {
-                const badge = document.createElement('div');
-                badge.className = 'rec-badge';
-                badge.textContent = rec.year;
-                item.appendChild(badge);
-            }
-
-            recList.appendChild(item);
-        });
-    }
-
-    btnAnalyze.addEventListener('click', analyze);
-
-    // ===== COMPARTILHAR =====
-    function buildShareText() {
-        const lines = ['Minha Tier List no CineLytics 🎬'];
-        TIERS.forEach(tier => {
-            const titles = userMovies
-                .filter(m => m.tier === tier)
-                .map(m => (m.year ? `${m.title} (${m.year})` : m.title));
-            if (titles.length) lines.push(`${tier}: ${titles.join(', ')}`);
-        });
-        return lines.join('\n');
-    }
-
-    function copyText(text) {
-        if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
-        return new Promise((resolve, reject) => { // fallback (ex.: abrindo via file://)
-            const ta = document.createElement('textarea');
-            ta.value = text;
-            ta.style.cssText = 'position:fixed;opacity:0';
-            document.body.appendChild(ta);
-            ta.select();
-            const ok = document.execCommand('copy');
-            ta.remove();
-            ok ? resolve() : reject(new Error('copy falhou'));
-        });
-    }
-
-    function showToast(message, duration = 2200) {
-        let toast = document.getElementById('toast');
-        if (!toast) {
-            toast = document.createElement('div');
-            toast.id = 'toast';
-            toast.className = 'toast';
-            toast.setAttribute('role', 'status');
-            document.body.appendChild(toast);
+    el.searchInput.addEventListener('focus', () => {
+        if (el.searchResults.children.length > 0 && el.searchInput.value.trim().length >= SEARCH_MIN_CHARS) {
+            el.searchResults.classList.remove('hidden');
         }
-        toast.textContent = message;
-        toast.classList.add('show');
-        clearTimeout(toastTimer);
-        toastTimer = setTimeout(() => toast.classList.remove('show'), duration);
+    });
+
+    // Fechar o menu ao clicar fora da busca
+    document.addEventListener('click', (e) => {
+        if (!e.target.closest('.search-box')) el.searchResults.classList.add('hidden');
+    });
+}
+
+
+// ============================================================
+// TIER LIST
+// Desenha as tiers, adiciona, move e remove filmes.
+// ============================================================
+
+
+// ============================================================
+// QUANDO A LISTA MUDA: salvar, redesenhar e atualizar o painel
+// ============================================================
+function onTierListChanged() {
+    state.listVersion++;
+    saveMovies(state.movies);
+    renderTierList();
+    updateListControls();
+
+    if (state.movies.length === 0) {
+        state.analysis = null;
+        state.analysisStale = false;
+        showRecMessage(REC_PLACEHOLDER);
+    } else if (state.analysis) {
+        state.analysisStale = true;
+    }
+    updateAnalysisUI();
+}
+
+function updateListControls() {
+    el.btnClear.disabled = state.movies.length === 0;
+}
+
+
+// ============================================================
+// AÇÕES NA LISTA
+// ============================================================
+// movie: resultado da busca { id, title, release_date, genre_ids }
+// Devolve false se o filme já estava na lista
+function addMovie(movie) {
+    if (state.movies.some(m => m.id === movie.id)) return false;
+
+    state.movies.push({
+        id: movie.id,
+        title: movie.title,
+        year: movie.release_date ? movie.release_date.slice(0, 4) : '',
+        genres: movie.genre_ids || [],
+        tier: 'S'
+    });
+    onTierListChanged();
+    return true;
+}
+
+function moveMovie(movie, tier) {
+    movie.tier = tier;
+    onTierListChanged();
+}
+
+function removeMovie(movie) {
+    state.movies = state.movies.filter(m => m.id !== movie.id);
+    onTierListChanged();
+}
+
+function clearList() {
+    state.movies = [];
+    onTierListChanged(); // zera lista, análise, recomendações e o que está salvo no navegador
+}
+
+
+// ============================================================
+// DESENHAR AS TIERS
+// ============================================================
+function renderTierList() {
+    TIERS.forEach(tier => {
+        const container = tierContainer(tier);
+        container.innerHTML = '';
+        state.movies
+            .filter(m => m.tier === tier)
+            .forEach(movie => container.appendChild(createMovieTag(movie)));
+    });
+}
+
+function createMovieTag(movie) {
+    const tag = document.createElement('div');
+    tag.className = 'movie-tag';
+    tag.dataset.movieId = movie.id;
+    const yearText = movie.year ? ` (${movie.year})` : '';
+
+    const titleBtn = document.createElement('button');
+    titleBtn.type = 'button';
+    titleBtn.className = 'movie-tag-title';
+    titleBtn.textContent = movie.title;
+    titleBtn.title = `${movie.title}${yearText} — Tier ${movie.tier}. Arraste para outra tier (ou use as setas para cima e para baixo).`;
+    titleBtn.addEventListener('pointerdown', (e) => startTracking(e, movie, tag, (tier) => moveMovie(movie, tier)));
+    titleBtn.addEventListener('keydown', (e) => onTitleKeydown(e, movie));
+
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'movie-tag-remove';
+    removeBtn.textContent = '×';
+    removeBtn.title = 'Remover da lista';
+    removeBtn.setAttribute('aria-label', `Remover ${movie.title}`);
+    removeBtn.addEventListener('click', () => removeMovie(movie));
+
+    tag.append(titleBtn, removeBtn);
+    return tag;
+}
+
+// Teclado: seta para cima/baixo move o filme entre as tiers
+function onTitleKeydown(e, movie) {
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    e.preventDefault();
+    const target = TIERS[TIERS.indexOf(movie.tier) + (e.key === 'ArrowUp' ? -1 : 1)];
+    if (!target) return; // já está na primeira ou na última tier
+    moveMovie(movie, target);
+    // a lista é redesenhada: devolve o foco ao filme para continuar movendo pelo teclado
+    const moved = document.querySelector(`#app-page .movie-tag[data-movie-id="${movie.id}"] .movie-tag-title`);
+    if (moved) moved.focus();
+}
+
+
+// ============================================================
+// ARRASTAR FILMES ENTRE TIERS
+// Usa Pointer Events (mouse, toque e caneta). O drag-and-drop nativo
+// do HTML falha em muitos celulares.
+// Esta seção não conhece a lista: avisa quem chamou pelo onDrop.
+// ============================================================
+
+// Arrasto em andamento: { movie, tag, pointerId, startX, startY, active, ghost, onDrop }
+let drag = null;
+
+
+// ============================================================
+// DESCOBRIR A TIER SOB O PONTEIRO
+// ============================================================
+function tierAtPoint(x, y) {
+    const hit = document.elementFromPoint(x, y);
+    const row = hit ? hit.closest('.tier-row[data-tier]') : null;
+    return row ? row.dataset.tier : null;
+}
+
+function highlightTier(tier) {
+    document.querySelectorAll('.tier-row.drop-target').forEach(row => row.classList.remove('drop-target'));
+    if (!tier) return;
+    const row = document.querySelector(`.tier-row[data-tier="${tier}"]`);
+    if (row) row.classList.add('drop-target');
+}
+
+
+// ============================================================
+// CICLO DO ARRASTO: começar -> mover -> soltar (ou cancelar)
+// ============================================================
+// onDrop(tier) é chamado só quando o filme é solto em OUTRA tier
+function startTracking(e, movie, tag, onDrop) {
+    if (e.button) return; // só o botão principal (ignora meio e direito)
+    drag = { movie, tag, onDrop, pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, active: false, ghost: null };
+    document.addEventListener('pointermove', onDragMove);
+    document.addEventListener('pointerup', onDragEnd);
+    document.addEventListener('pointercancel', stopTracking);
+    document.addEventListener('keydown', onDragKey);
+}
+
+function onDragMove(e) {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+
+    if (!drag.active) {
+        if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < DRAG_THRESHOLD) return;
+        drag.active = true;
+        drag.ghost = drag.tag.cloneNode(true); // cópia que acompanha o dedo ou o mouse
+        drag.ghost.classList.add('drag-ghost');
+        drag.tag.classList.add('dragging');
+        document.body.classList.add('is-dragging');
+        document.body.appendChild(drag.ghost);
     }
 
-    btnShare.addEventListener('click', async () => {
-        if (userMovies.length === 0) return showToast('Adicione filmes antes de compartilhar.');
+    drag.ghost.style.transform = `translate(${e.clientX + 12}px, ${e.clientY + 12}px)`;
+    highlightTier(tierAtPoint(e.clientX, e.clientY));
+}
+
+function onDragEnd(e) {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const { movie, active, onDrop } = drag;
+    const tier = active ? tierAtPoint(e.clientX, e.clientY) : null;
+    stopTracking();
+    if (tier && tier !== movie.tier) onDrop(tier);
+}
+
+function onDragKey(e) {
+    if (e.key === 'Escape') stopTracking(); // Esc cancela o arrasto
+}
+
+function stopTracking() {
+    if (!drag) return;
+    document.removeEventListener('pointermove', onDragMove);
+    document.removeEventListener('pointerup', onDragEnd);
+    document.removeEventListener('pointercancel', stopTracking);
+    document.removeEventListener('keydown', onDragKey);
+    if (drag.ghost) drag.ghost.remove();
+    drag.tag.classList.remove('dragging');
+    document.body.classList.remove('is-dragging');
+    highlightTier(null);
+    drag = null;
+}
+
+
+// ============================================================
+// APAGAR A LISTA (com confirmação)
+// ============================================================
+
+function applyClear() {
+    clearList();
+    showToast('Lista apagada.');
+}
+
+function openClearDialog() {
+    if (state.movies.length === 0) return;
+    const n = state.movies.length;
+    const subject = n === 1 ? 'O filme' : `Os ${n} filmes`;
+    el.confirmText.textContent = `${subject} da sua Tier List e a análise atual serão removidos. Essa ação não pode ser desfeita.`;
+
+    if (typeof el.confirmDialog.showModal === 'function') {
+        el.confirmDialog.showModal();
+    } else if (window.confirm('Apagar a lista inteira? Essa ação não pode ser desfeita.')) {
+        applyClear(); // navegador sem suporte a <dialog>
+    }
+}
+
+function initClearDialog() {
+    el.btnClear.addEventListener('click', openClearDialog);
+    el.confirmCancel.addEventListener('click', () => el.confirmDialog.close());
+    el.confirmOk.addEventListener('click', () => {
+        el.confirmDialog.close();
+        applyClear();
+    });
+    el.confirmDialog.addEventListener('click', (e) => {
+        if (e.target === el.confirmDialog) el.confirmDialog.close(); // clicar fora do cartão cancela
+    });
+}
+
+
+// ============================================================
+// ANÁLISE E RECOMENDAÇÕES
+// Mostra o estilo, o resumo e as indicações devolvidos pelo back-end.
+// ============================================================
+
+
+// ============================================================
+// PAINEL DA ANÁLISE
+// ============================================================
+function updateAnalysisUI() {
+    el.analysisEmpty.classList.toggle('hidden', Boolean(state.analysis));
+    el.analysisResult.classList.toggle('hidden', !state.analysis);
+    el.analysisStale.classList.toggle('hidden', !(state.analysis && state.analysisStale));
+    el.btnAnalyze.disabled = state.analyzing || state.movies.length === 0;
+    el.btnAnalyze.textContent = state.analyzing ? 'Analisando...' : 'Analisar meu gosto';
+}
+
+function renderAnalysis() {
+    // 'style' é o campo atual; 'archetype' é aceito caso o back-end ainda esteja na versão antiga
+    el.analysisStyle.textContent = state.analysis.style || state.analysis.archetype || '';
+    el.analysisSummary.textContent = state.analysis.summary || '';
+    renderRecommendations(Array.isArray(state.analysis.recommendations) ? state.analysis.recommendations : []);
+}
+
+
+// ============================================================
+// RECOMENDAÇÕES
+// ============================================================
+function showRecMessage(text) {
+    el.recList.innerHTML = '';
+    const p = document.createElement('p');
+    p.className = 'empty-msg';
+    p.textContent = text;
+    el.recList.appendChild(p);
+}
+
+function renderRecommendations(items) {
+    if (items.length === 0) return showRecMessage('Nenhuma recomendação retornada.');
+    el.recList.innerHTML = '';
+
+    items.forEach(rec => {
+        const item = document.createElement('div');
+        item.className = 'rec-item';
+
+        const info = document.createElement('div');
+        const title = document.createElement('div');
+        title.className = 'rec-title';
+        title.textContent = rec.title || '';
+        const meta = document.createElement('div');
+        meta.className = 'rec-meta';
+        meta.textContent = rec.reason || '';
+        info.append(title, meta);
+        item.appendChild(info);
+
+        if (rec.year) {
+            const badge = document.createElement('div');
+            badge.className = 'rec-badge';
+            badge.textContent = rec.year;
+            item.appendChild(badge);
+        }
+
+        el.recList.appendChild(item);
+    });
+}
+
+
+// ============================================================
+// PEDIR A ANÁLISE AO BACK-END
+// ============================================================
+async function analyze() {
+    if (state.analyzing || state.movies.length === 0) return;
+    state.analyzing = true;
+    updateAnalysisUI();
+    const versionAtStart = state.listVersion;
+
+    try {
+        const data = await analyzeList(state.movies);
+        if (state.movies.length === 0) return; // a lista foi apagada enquanto analisava
+
+        state.analysis = data;
+        state.analysisStale = versionAtStart !== state.listVersion; // mudou durante a espera?
+        state.analyzing = false;
+        updateAnalysisUI();
+        renderAnalysis();
+    } catch (err) {
+        console.error(err);
+        const offline = err instanceof TypeError; // fetch falhou: servidor desligado
+        showToast(offline ? 'Não foi possível falar com o back-end. Ele está rodando?' : (err.message || 'Não foi possível analisar agora.'), 4500);
+    } finally {
+        state.analyzing = false;
+        updateAnalysisUI();
+    }
+}
+
+function initAnalysis() {
+    el.btnAnalyze.addEventListener('click', analyze);
+}
+
+
+// ============================================================
+// COMPARTILHAR (copiar a Tier List como texto)
+// ============================================================
+
+function buildShareText() {
+    const lines = ['Minha Tier List no CineLytics 🎬'];
+    TIERS.forEach(tier => {
+        const titles = state.movies
+            .filter(m => m.tier === tier)
+            .map(m => (m.year ? `${m.title} (${m.year})` : m.title));
+        if (titles.length) lines.push(`${tier}: ${titles.join(', ')}`);
+    });
+    return lines.join('\n');
+}
+
+function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+    return new Promise((resolve, reject) => { // plano B (ex.: abrindo sem HTTPS)
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.cssText = 'position:fixed;opacity:0';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        ta.remove();
+        ok ? resolve() : reject(new Error('copy falhou'));
+    });
+}
+
+function initShare() {
+    el.btnShare.addEventListener('click', async () => {
+        if (state.movies.length === 0) return showToast('Adicione filmes antes de compartilhar.');
         try {
             await copyText(buildShareText());
             showToast('Tier List copiada!');
@@ -392,13 +688,20 @@ document.addEventListener('DOMContentLoaded', () => {
             showToast('Não foi possível copiar.');
         }
     });
+}
 
-    // Fechar dropdown ao clicar fora da busca
-    document.addEventListener('click', (e) => {
-        if (!e.target.closest('.search-box')) searchResults.classList.add('hidden');
-    });
 
-    // ===== INICIALIZAÇÃO =====
-    renderTierList();
-    updateAnalysisUI();
-});
+// ============================================================
+// INICIALIZAÇÃO
+// ============================================================
+state.movies = loadMovies();
+
+initNavigation();
+initSearch();
+initClearDialog();
+initAnalysis();
+initShare();
+
+renderTierList();
+updateListControls();
+updateAnalysisUI();

@@ -64,7 +64,7 @@
                     </li>
                     <li>
                         <h3>Organize em tiers</h3>
-                        <p>Do S, para os favoritos, ao D, para os que você menos gostou. Clique no título para mudar de tier.</p>
+                        <p>Do S, para os favoritos, ao D, para os que você menos gostou. Arraste o título para mudar de tier.</p>
                     </li>
                     <li>
                         <h3>Peça a análise</h3>
@@ -80,9 +80,12 @@
                 <section aria-labelledby="list-title">
                     <div class="panel-head">
                         <h2 id="list-title">Sua Tier List</h2>
-                        <button type="button" class="btn-ghost" id="btn-share" title="Copiar a lista como texto">Copiar lista</button>
+                        <div class="panel-actions">
+                            <button type="button" class="btn-ghost" id="btn-share" title="Copiar a lista como texto">Copiar lista</button>
+                            <button type="button" class="btn-ghost is-danger" id="btn-clear" title="Apagar todos os filmes da lista" disabled>Apagar lista</button>
+                        </div>
                     </div>
-                    <p class="hint">Busque um filme e adicione. Clique no título para mudar de tier e em × para remover.</p>
+                    <p class="hint">Busque um filme e adicione. Arraste o filme para outra tier e use × para remover. Pelo teclado, use as setas para cima e para baixo.</p>
 
                     <div class="search-box">
                         <input type="text" id="search-input" aria-label="Buscar filme" placeholder="Buscar filme (ex.: Interestelar)" autocomplete="off">
@@ -122,9 +125,9 @@
                     <p class="analysis-empty" id="analysis-empty">Adicione filmes à lista e clique em "Analisar meu gosto" para ver o seu perfil.</p>
 
                     <div id="analysis-result" class="hidden">
-                        <p class="archetype" id="analysis-archetype"></p>
+                        <p class="result-label">Seu estilo</p>
+                        <p class="style-name" id="analysis-style"></p>
                         <p class="analysis-summary" id="analysis-summary"></p>
-                        <div class="stats" id="analysis-axes"></div>
                     </div>
 
                     <div class="recs">
@@ -147,7 +150,17 @@
         </div>
     </footer>
 
-    <script src="config.js" defer></script>
+    <dialog id="confirm-dialog" class="dialog" aria-labelledby="confirm-title">
+        <div class="dialog-body">
+            <h2 id="confirm-title">Apagar a lista inteira?</h2>
+            <p id="confirm-text">Os filmes da sua Tier List e a análise atual serão removidos. Essa ação não pode ser desfeita.</p>
+            <div class="dialog-actions">
+                <button type="button" class="btn-ghost" id="confirm-cancel" autofocus>Cancelar</button>
+                <button type="button" class="btn-danger" id="confirm-ok">Sim, apagar</button>
+            </div>
+        </div>
+    </dialog>
+
     <script src="app.js" defer></script>
 </body>
 </html>
