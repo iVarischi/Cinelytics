@@ -8,11 +8,13 @@
 //   ESTADO               dados compartilhados
 //   ARMAZENAMENTO LOCAL  localStorage
 //   AVISO RÁPIDO         toast
+//   POSTERS E TIPOS      imagem do pôster e rótulo filme/série
 //   API                  requisições ao back-end
 //   NAVEGAÇÃO            home <-> app
-//   BUSCA DE FILMES      barra de busca
-//   TIER LIST            adicionar, mover e remover filmes
-//   ARRASTAR             arrastar filmes entre tiers
+//   BUSCA                barra de busca (filmes e séries)
+//   TIER LIST            adicionar, mover e remover títulos
+//   PÔSTER NO HOVER      cartão com o pôster ao passar o mouse no nome
+//   ARRASTAR             arrastar títulos entre tiers
 //   APAGAR A LISTA       confirmação
 //   ANÁLISE              estilo, resumo e recomendações
 //   COMPARTILHAR         copiar a lista
@@ -40,7 +42,17 @@ const SEARCH_DEBOUNCE_MS = 400;
 const SEARCH_MIN_CHARS = 2;
 const SEARCH_MAX_RESULTS = 6;
 
-// Arrastar filmes (px): abaixo disso o gesto é só um toque, não um arrasto
+// Posters: o navegador baixa a imagem direto do TMDB (não precisa de token)
+const POSTER_URL = 'https://image.tmdb.org/t/p';
+
+// Cartão do pôster no hover: espera um pouco antes de abrir, para não piscar
+// (nem baixar imagens à toa) quando o mouse só está passando pela lista
+const POSTER_HOVER_DELAY_MS = 150;
+
+// Nome mostrado para cada tipo
+const TYPE_LABEL = { movie: 'Filme', tv: 'Série' };
+
+// Arrastar títulos (px): abaixo disso o gesto é só um toque, não um arrasto
 const DRAG_THRESHOLD = 6;
 
 // Textos
@@ -99,7 +111,7 @@ const tierContainer = (tier) => byId(`tier-${tier}`);
 // Um único objeto que o código inteiro lê e altera.
 // ============================================================
 const state = {
-    movies: [],            // [{ id, title, year, genres, tier }]
+    movies: [],            // [{ id, type, title, year, genres, poster, tier }]  (type: 'movie' ou 'tv')
     analysis: null,        // resposta do back-end: { style, summary, recommendations }
     analysisStale: false,  // true quando a Tier List mudou depois da análise
     analyzing: false,      // true enquanto espera o back-end
@@ -120,9 +132,11 @@ function loadMovies() {
             .filter(m => m && m.id && m.title && TIERS.includes(m.tier))
             .map(m => ({
                 id: m.id,
+                type: m.type === 'tv' ? 'tv' : 'movie', // listas salvas antes das séries são só filmes
                 title: m.title,
                 year: m.year || '',
                 genres: Array.isArray(m.genres) ? m.genres : [],
+                poster: m.poster || '',
                 tier: m.tier
             }));
     } catch {
@@ -161,6 +175,42 @@ function showToast(message, duration = 2200) {
 
 
 // ============================================================
+// POSTERS E TIPOS
+// O mesmo id pode existir como filme e como série no TMDB,
+// então a identidade de um título é "tipo-id" (ex.: movie-550).
+// ============================================================
+const itemKey = (item) => `${item.type}-${item.id}`;
+const typeLabel = (type) => TYPE_LABEL[type] || TYPE_LABEL.movie;
+
+// size: w92 (miniatura), w342 (cartão do hover)...
+function posterUrl(path, size) {
+    return `${POSTER_URL}/${size}${path}`;
+}
+
+// Quando não há pôster (ou a imagem falha), mostra um quadro com o texto
+function createPosterFallback(className, label) {
+    const div = document.createElement('div');
+    div.className = `${className} poster-fallback`;
+    div.textContent = label;
+    return div;
+}
+
+// eager: carrega já (o cartão do hover precisa da imagem na hora; as listas podem deixar para depois)
+function createPoster(path, size, className, label = '', eager = false) {
+    if (!path) return createPosterFallback(className, label);
+
+    const img = document.createElement('img');
+    img.className = className;
+    img.src = posterUrl(path, size);
+    img.alt = '';
+    img.setAttribute('loading', eager ? 'eager' : 'lazy');
+    img.draggable = false;
+    img.addEventListener('error', () => img.replaceWith(createPosterFallback(className, label)), { once: true });
+    return img;
+}
+
+
+// ============================================================
 // API (back-end Python)
 // Único lugar que faz requisições. O site NÃO fala com o TMDB nem
 // com a Gemini: pede tudo ao back-end, que guarda as chaves.
@@ -180,9 +230,10 @@ async function readError(res) {
 
 
 // ============================================================
-// BUSCA DE FILMES  ->  GET /api/search
+// BUSCA  ->  GET /api/search
+// Devolve filmes e séries: { id, type, title, release_date, poster_path, genre_ids }
 // ============================================================
-async function searchMovies(query) {
+async function searchTitles(query) {
     const res = await fetch(`${API_URL}/api/search?q=${encodeURIComponent(query)}`);
     if (!res.ok) throw new Error(await readError(res));
     const data = await res.json();
@@ -198,7 +249,7 @@ async function analyzeList(movies) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-            movies: movies.map(({ id, title, year, genres, tier }) => ({ id, title, year, genres, tier }))
+            movies: movies.map(({ id, type, title, year, genres, tier }) => ({ id, type, title, year, genres, tier }))
         })
     });
     if (!res.ok) throw new Error(await readError(res));
@@ -229,7 +280,7 @@ function initNavigation() {
 
 
 // ============================================================
-// BUSCA DE FILMES
+// BUSCA DE FILMES E SÉRIES
 // Barra de busca, menu de resultados e adição à lista.
 // ============================================================
 
@@ -249,25 +300,38 @@ function showSearchMessage(text) {
     el.searchResults.classList.remove('hidden');
 }
 
-function renderSearchResults(movies) {
-    if (movies.length === 0) return showSearchMessage('Nenhum filme encontrado.');
+function renderSearchResults(items) {
+    if (items.length === 0) return showSearchMessage('Nenhum filme ou série encontrado.');
     el.searchResults.innerHTML = '';
-    movies.slice(0, SEARCH_MAX_RESULTS).forEach(movie => {
-        const year = movie.release_date ? ` (${movie.release_date.slice(0, 4)})` : '';
-        const div = document.createElement('div');
-        div.className = 'search-item';
-        div.textContent = `${movie.title}${year}`;
-        div.addEventListener('click', () => pickMovie(movie));
-        el.searchResults.appendChild(div);
+
+    items.slice(0, SEARCH_MAX_RESULTS).forEach(item => {
+        const year = item.release_date ? item.release_date.slice(0, 4) : '';
+
+        const row = document.createElement('div');
+        row.className = 'search-item';
+
+        const text = document.createElement('div');
+        text.className = 'search-text';
+        const title = document.createElement('div');
+        title.className = 'search-title';
+        title.textContent = item.title;
+        const meta = document.createElement('div');
+        meta.className = 'search-meta';
+        meta.textContent = [typeLabel(item.type), year].filter(Boolean).join(' · ');
+        text.append(title, meta);
+
+        row.append(createPoster(item.poster_path, 'w92', 'search-thumb'), text);
+        row.addEventListener('click', () => pickTitle(item));
+        el.searchResults.appendChild(row);
     });
     el.searchResults.classList.remove('hidden');
 }
 
-function pickMovie(movie) {
+function pickTitle(item) {
     el.searchInput.value = '';
     el.searchResults.classList.add('hidden');
     searchRequestId++; // cancela buscas pendentes
-    if (!addMovie(movie)) showToast('Esse filme já está na sua lista.');
+    if (!addMovie(item)) showToast('Esse título já está na sua lista.');
 }
 
 
@@ -287,7 +351,7 @@ function onInput(e) {
     debounceTimer = setTimeout(async () => {
         showSearchMessage('Buscando...');
         try {
-            const results = await searchMovies(query);
+            const results = await searchTitles(query);
             if (requestId !== searchRequestId) return; // chegou atrasada, descarta
             renderSearchResults(results);
         } catch (err) {
@@ -316,7 +380,7 @@ function initSearch() {
 
 // ============================================================
 // TIER LIST
-// Desenha as tiers, adiciona, move e remove filmes.
+// Desenha as tiers, adiciona, move e remove títulos.
 // ============================================================
 
 
@@ -347,16 +411,19 @@ function updateListControls() {
 // ============================================================
 // AÇÕES NA LISTA
 // ============================================================
-// movie: resultado da busca { id, title, release_date, genre_ids }
-// Devolve false se o filme já estava na lista
-function addMovie(movie) {
-    if (state.movies.some(m => m.id === movie.id)) return false;
+// item: resultado da busca { id, type, title, release_date, poster_path, genre_ids }
+// Devolve false se o título já estava na lista
+function addMovie(item) {
+    const key = itemKey(item);
+    if (state.movies.some(m => itemKey(m) === key)) return false;
 
     state.movies.push({
-        id: movie.id,
-        title: movie.title,
-        year: movie.release_date ? movie.release_date.slice(0, 4) : '',
-        genres: movie.genre_ids || [],
+        id: item.id,
+        type: item.type === 'tv' ? 'tv' : 'movie',
+        title: item.title,
+        year: item.release_date ? item.release_date.slice(0, 4) : '',
+        genres: item.genre_ids || [],
+        poster: item.poster_path || '',
         tier: 'S'
     });
     onTierListChanged();
@@ -369,7 +436,8 @@ function moveMovie(movie, tier) {
 }
 
 function removeMovie(movie) {
-    state.movies = state.movies.filter(m => m.id !== movie.id);
+    const key = itemKey(movie);
+    state.movies = state.movies.filter(m => itemKey(m) !== key);
     onTierListChanged();
 }
 
@@ -383,6 +451,7 @@ function clearList() {
 // DESENHAR AS TIERS
 // ============================================================
 function renderTierList() {
+    hidePosterPreview(); // o nome sob o mouse some ao redesenhar: o cartão do pôster não pode ficar para trás
     TIERS.forEach(tier => {
         const container = tierContainer(tier);
         container.innerHTML = '';
@@ -392,18 +461,44 @@ function renderTierList() {
     });
 }
 
+// Etiqueta de um título na tier: nome (com "Série" quando for série) e botão de remover.
+// O pôster aparece em um cartão ao passar o mouse no nome (veja PÔSTER NO HOVER).
 function createMovieTag(movie) {
     const tag = document.createElement('div');
     tag.className = 'movie-tag';
-    tag.dataset.movieId = movie.id;
+    tag.dataset.key = itemKey(movie);
     const yearText = movie.year ? ` (${movie.year})` : '';
 
     const titleBtn = document.createElement('button');
     titleBtn.type = 'button';
     titleBtn.className = 'movie-tag-title';
     titleBtn.textContent = movie.title;
-    titleBtn.title = `${movie.title}${yearText} — Tier ${movie.tier}. Arraste para outra tier (ou use as setas para cima e para baixo).`;
-    titleBtn.addEventListener('pointerdown', (e) => startTracking(e, movie, tag, (tier) => moveMovie(movie, tier)));
+    if (movie.type === 'tv') {
+        const kind = document.createElement('span');
+        kind.className = 'movie-tag-kind';
+        kind.textContent = 'Série';
+        titleBtn.appendChild(kind);
+    }
+    titleBtn.setAttribute(
+        'aria-label',
+        `${movie.title}${yearText}, ${typeLabel(movie.type)}, Tier ${movie.tier}. Use as setas para cima e para baixo para mudar de tier.`
+    );
+
+    titleBtn.addEventListener('pointerdown', (e) => {
+        hidePosterPreview(); // começou a arrastar (ou clicar): o cartão sai da frente
+        startTracking(e, movie, tag, (tier) => moveMovie(movie, tier));
+    });
+    titleBtn.addEventListener('pointerenter', (e) => {
+        if (e.pointerType !== 'touch') showPosterPreview(movie, tag); // no toque, o cartão abre ao tocar (veja click)
+    });
+    titleBtn.addEventListener('pointerleave', hidePosterPreview);
+    titleBtn.addEventListener('focus', () => {
+        if (lastInput === 'keyboard') showPosterPreview(movie, tag, 0); // foco por teclado mostra; clique do mouse não
+    });
+    titleBtn.addEventListener('blur', hidePosterPreview);
+    titleBtn.addEventListener('click', () => {
+        if (lastInput === 'touch') showPosterPreview(movie, tag, 0);
+    });
     titleBtn.addEventListener('keydown', (e) => onTitleKeydown(e, movie));
 
     const removeBtn = document.createElement('button');
@@ -418,21 +513,109 @@ function createMovieTag(movie) {
     return tag;
 }
 
-// Teclado: seta para cima/baixo move o filme entre as tiers
+// Teclado: seta para cima/baixo move o título entre as tiers
 function onTitleKeydown(e, movie) {
     if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
     e.preventDefault();
     const target = TIERS[TIERS.indexOf(movie.tier) + (e.key === 'ArrowUp' ? -1 : 1)];
     if (!target) return; // já está na primeira ou na última tier
     moveMovie(movie, target);
-    // a lista é redesenhada: devolve o foco ao filme para continuar movendo pelo teclado
-    const moved = document.querySelector(`#app-page .movie-tag[data-movie-id="${movie.id}"] .movie-tag-title`);
+    // a lista é redesenhada: devolve o foco ao título para continuar movendo pelo teclado
+    const moved = document.querySelector(`#app-page .movie-tag[data-key="${itemKey(movie)}"] .movie-tag-title`);
     if (moved) moved.focus();
 }
 
 
 // ============================================================
-// ARRASTAR FILMES ENTRE TIERS
+// PÔSTER NO HOVER
+// Ao passar o mouse no nome (ou focar com o teclado, ou tocar no celular)
+// abre um cartão com o pôster, o título e o tipo. O cartão é um só,
+// reaproveitado, e não captura o mouse (pointer-events: none no CSS).
+// ============================================================
+
+// Última forma de interação: 'pointer' (mouse/caneta), 'touch' ou 'keyboard'.
+// Serve para só abrir o cartão no foco quando o foco veio do teclado.
+let lastInput = 'pointer';
+let previewCard = null;
+let previewTimer = null;
+
+function getPreviewCard() {
+    if (!previewCard) {
+        previewCard = document.createElement('div');
+        previewCard.className = 'poster-preview hidden';
+        previewCard.setAttribute('role', 'tooltip');
+        document.body.appendChild(previewCard);
+    }
+    return previewCard;
+}
+
+// anchor: a etiqueta do título; delay em ms (0 = na hora)
+function showPosterPreview(movie, anchor, delay = POSTER_HOVER_DELAY_MS) {
+    clearTimeout(previewTimer);
+    if (drag) return; // arrastando: nada de cartão
+    previewTimer = setTimeout(() => {
+        if (drag || !anchor.isConnected) return;
+
+        const info = document.createElement('div');
+        info.className = 'preview-info';
+        const title = document.createElement('div');
+        title.className = 'preview-title';
+        title.textContent = movie.title;
+        const meta = document.createElement('div');
+        meta.className = 'preview-meta';
+        meta.textContent = [typeLabel(movie.type), movie.year].filter(Boolean).join(' · ');
+        info.append(title, meta);
+
+        const card = getPreviewCard();
+        card.replaceChildren(createPoster(movie.poster, 'w342', 'preview-poster', 'Sem pôster', true), info);
+        card.classList.remove('hidden'); // precisa estar visível para medir o tamanho
+        positionPreview(card, anchor);
+    }, delay);
+}
+
+function hidePosterPreview() {
+    clearTimeout(previewTimer);
+    if (previewCard) previewCard.classList.add('hidden');
+}
+
+// Por cima do nome, centralizado; se não couber em cima, vai para baixo.
+// Sempre dentro da janela.
+function positionPreview(card, anchor) {
+    const GAP = 8;
+    const MARGIN = 8;
+    const rect = anchor.getBoundingClientRect();
+    const w = card.offsetWidth;
+    const h = card.offsetHeight;
+
+    let top = rect.top - h - GAP;
+    if (top < MARGIN) top = rect.bottom + GAP;
+    top = Math.max(MARGIN, Math.min(top, window.innerHeight - h - MARGIN));
+
+    let left = rect.left + rect.width / 2 - w / 2;
+    left = Math.max(MARGIN, Math.min(left, window.innerWidth - w - MARGIN));
+
+    card.style.left = `${left}px`;
+    card.style.top = `${top}px`;
+}
+
+function initPosterPreview() {
+    document.addEventListener('keydown', (e) => {
+        lastInput = 'keyboard';
+        if (e.key === 'Escape') hidePosterPreview();
+    }, true);
+
+    document.addEventListener('pointerdown', (e) => {
+        lastInput = e.pointerType === 'touch' ? 'touch' : 'pointer';
+        if (!e.target.closest('.movie-tag')) hidePosterPreview(); // tocou fora: fecha
+    }, true);
+
+    window.addEventListener('scroll', hidePosterPreview, true); // o cartão é fixo na tela: some ao rolar
+    window.addEventListener('resize', hidePosterPreview);
+}
+
+
+// ============================================================
+// ARRASTAR TÍTULOS ENTRE TIERS
 // Usa Pointer Events (mouse, toque e caneta). O drag-and-drop nativo
 // do HTML falha em muitos celulares.
 // Esta seção não conhece a lista: avisa quem chamou pelo onDrop.
@@ -462,7 +645,7 @@ function highlightTier(tier) {
 // ============================================================
 // CICLO DO ARRASTO: começar -> mover -> soltar (ou cancelar)
 // ============================================================
-// onDrop(tier) é chamado só quando o filme é solto em OUTRA tier
+// onDrop(tier) é chamado só quando o título é solto em OUTRA tier
 function startTracking(e, movie, tag, onDrop) {
     if (e.button) return; // só o botão principal (ignora meio e direito)
     drag = { movie, tag, onDrop, pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, active: false, ghost: null };
@@ -527,7 +710,7 @@ function applyClear() {
 function openClearDialog() {
     if (state.movies.length === 0) return;
     const n = state.movies.length;
-    const subject = n === 1 ? 'O filme' : `Os ${n} filmes`;
+    const subject = n === 1 ? 'O título' : `Os ${n} títulos`;
     el.confirmText.textContent = `${subject} da sua Tier List e a análise atual serão removidos. Essa ação não pode ser desfeita.`;
 
     if (typeof el.confirmDialog.showModal === 'function') {
@@ -594,7 +777,10 @@ function renderRecommendations(items) {
         const item = document.createElement('div');
         item.className = 'rec-item';
 
+        item.appendChild(createPoster(rec.poster_path, 'w92', 'rec-poster'));
+
         const info = document.createElement('div');
+        info.className = 'rec-info';
         const title = document.createElement('div');
         title.className = 'rec-title';
         title.textContent = rec.title || '';
@@ -604,10 +790,11 @@ function renderRecommendations(items) {
         info.append(title, meta);
         item.appendChild(info);
 
-        if (rec.year) {
+        const badgeText = [rec.type ? typeLabel(rec.type) : '', rec.year].filter(Boolean).join(' · ');
+        if (badgeText) {
             const badge = document.createElement('div');
             badge.className = 'rec-badge';
-            badge.textContent = rec.year;
+            badge.textContent = badgeText;
             item.appendChild(badge);
         }
 
@@ -658,7 +845,10 @@ function buildShareText() {
     TIERS.forEach(tier => {
         const titles = state.movies
             .filter(m => m.tier === tier)
-            .map(m => (m.year ? `${m.title} (${m.year})` : m.title));
+            .map(m => {
+                const detail = [m.year, m.type === 'tv' ? 'série' : ''].filter(Boolean).join(', ');
+                return detail ? `${m.title} (${detail})` : m.title;
+            });
         if (titles.length) lines.push(`${tier}: ${titles.join(', ')}`);
     });
     return lines.join('\n');
@@ -680,7 +870,7 @@ function copyText(text) {
 
 function initShare() {
     el.btnShare.addEventListener('click', async () => {
-        if (state.movies.length === 0) return showToast('Adicione filmes antes de compartilhar.');
+        if (state.movies.length === 0) return showToast('Adicione filmes ou séries antes de compartilhar.');
         try {
             await copyText(buildShareText());
             showToast('Tier List copiada!');
@@ -698,6 +888,7 @@ state.movies = loadMovies();
 
 initNavigation();
 initSearch();
+initPosterPreview();
 initClearDialog();
 initAnalysis();
 initShare();

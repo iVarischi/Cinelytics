@@ -247,7 +247,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
     top: calc(100% + 4px);
     left: 0;
     right: 0;
-    max-height: 280px;
+    max-height: 360px;
     overflow-y: auto;
     background: var(--surface);
     border: 1px solid var(--line);
@@ -257,7 +257,10 @@ button { font: inherit; color: inherit; cursor: pointer; }
 }
 
 .search-item {
-    padding: 0.65rem 1rem;
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.5rem 1rem;
     border-bottom: 1px solid var(--line);
     font-size: 0.95rem;
     cursor: pointer;
@@ -271,6 +274,36 @@ button { font: inherit; color: inherit; cursor: pointer; }
     background: none;
     color: var(--dim);
     cursor: default;
+}
+
+.search-thumb {
+    flex: 0 0 36px;
+    width: 36px;
+    height: 54px;
+    border-radius: 3px;
+    object-fit: cover;
+    background: var(--ground);
+}
+
+.search-text { min-width: 0; }
+.search-title { line-height: 1.3; }
+.search-meta { margin-top: 0.1rem; color: var(--dim); font-size: 0.8rem; }
+
+/* Quadro de texto usado quando o título não tem pôster (ou a imagem não carrega) */
+.poster-fallback {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.25rem;
+    background: var(--ground);
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    color: var(--dim);
+    font-size: 0.72rem;
+    line-height: 1.2;
+    text-align: center;
+    overflow: hidden;
+    overflow-wrap: anywhere;
 }
 
 /* Tier List */
@@ -348,6 +381,55 @@ button { font: inherit; color: inherit; cursor: pointer; }
 }
 
 .movie-tag-title:hover { color: var(--accent); }
+
+.movie-tag-kind {
+    margin-left: 0.45rem;
+    color: var(--dim);
+    font-size: 0.65rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
+/* Cartão do pôster (aparece ao passar o mouse no nome) */
+.poster-preview {
+    position: fixed;
+    left: 0;
+    top: 0;
+    z-index: 250;
+    width: 166px;
+    padding: 8px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+    pointer-events: none;
+}
+
+.preview-poster {
+    display: block;
+    width: 150px;
+    height: 225px;
+    border-radius: 4px;
+    object-fit: cover;
+    background: var(--ground);
+}
+
+.preview-poster.poster-fallback { display: flex; font-size: 0.85rem; }
+
+.preview-info { margin-top: 0.5rem; }
+
+.preview-title {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    font-size: 0.85rem;
+    font-weight: 600;
+    line-height: 1.3;
+}
+
+.preview-meta { margin-top: 0.15rem; color: var(--dim); font-size: 0.75rem; }
 
 .movie-tag-remove {
     padding: 0.25rem 0.5rem;
@@ -441,13 +523,24 @@ body.is-dragging * { cursor: grabbing !important; -webkit-user-select: none; use
 
 .rec-item {
     display: flex;
-    justify-content: space-between;
-    gap: 1rem;
+    align-items: flex-start;
+    gap: 0.75rem;
     padding: 0.75rem 0;
     border-bottom: 1px solid var(--line);
 }
 
 .rec-item:last-child { border-bottom: 0; }
+
+.rec-poster {
+    flex: 0 0 44px;
+    width: 44px;
+    height: 66px;
+    border-radius: 3px;
+    object-fit: cover;
+    background: var(--ground);
+}
+
+.rec-info { flex: 1; min-width: 0; }
 .rec-title { font-size: 0.95rem; font-weight: 600; }
 .rec-meta { color: var(--dim); font-size: 0.85rem; }
 .rec-badge { flex-shrink: 0; color: var(--dim); font-size: 0.85rem; font-variant-numeric: tabular-nums; }
