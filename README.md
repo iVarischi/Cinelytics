@@ -9,9 +9,9 @@ O **Cinelytics** é uma aplicação interativa concebida para mapear o gosto cin
 ## ✨ Funcionalidades
 
 ### 📋 Tier List Interativa
-- **Pesquisa em tempo real:** Encontre qualquer filme através da integração com a API do TMDB.
-- **Classificação dinâmica (S a D):** Organize os seus filmes favoritos no tier **S** (favoritos absolutos) até ao tier **D** (menos apreciados ou evitados).
-- **Interface responsiva e ágil:** Altere o tier de um filme com um simples clique no título ou remova-o instantaneamente.
+- **Pesquisa em tempo real:** Encontre qualquer filme ou série através da integração com a API do TMDB.
+- **Classificação dinâmica (S a D):** Organize os seus filmes e séries favoritos no tier **S** (favoritos absolutos) até ao tier **D** (menos apreciados ou evitados).
+- **Interface responsiva e ágil:** Altere o tier de um filme ou série arrastando entre as tiers ou remova-o instantaneamente.
 - **Persistência local:** Guarde o progresso automaticamente no `localStorage` do navegador para não perder a sua lista entre sessões.
 
 ### 🧠 Análise Comportamental com IA
@@ -21,7 +21,7 @@ O **Cinelytics** é uma aplicação interativa concebida para mapear o gosto cin
 
 ### 🔍 Recomendações Validadas (Filtro Anti-Alucinação)
 - **Sugestões Personalizadas:** Geração de recomendações ajustadas ao seu gosto com justificações diretas.
-- **Validação Paralela via Backend:** O servidor intercepta as sugestões da IA e realiza buscas paralelas no TMDB para confirmar se o filme realmente existe, validar o ano de lançamento e descartar duplicados ou itens que já constam na sua lista.
+- **Validação Paralela via Backend:** O servidor intercepta as sugestões da IA e realiza buscas paralelas no TMDB para confirmar se o filme ou série realmente existe, validar o ano de lançamento e descartar duplicados ou itens que já constam na sua lista.
 
 ### 📤 Partilha Rápida
 - **Cópia para Clipboard:** Exporte a sua Tier List formatada em texto simples com um clique para partilhar nas redes sociais ou com amigos.
